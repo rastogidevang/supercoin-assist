@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "SuperCoin Assist — Gift Card Checkout",
+  "version": "0.5.0",
+  "description": "Watch Flipkart SuperCoin deals and speed through checkout with your account's Gift Card balance.",
+  "icons": { "128": "icon.png" },
+  "permissions": ["storage", "notifications", "offscreen"],
+  "host_permissions": [
+    "https://www.flipkart.com/*",
+    "https://api.tapworthy.in/*",
+    "https://t.me/*",
+    "https://rome.api.flipkart.com/*",
+    "https://*.rome.api.flipkart.com/*"
+  ],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["https://www.flipkart.com/*"],
+      "js": ["checkout.js", "content.js"],
+      "css": ["panel.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}
