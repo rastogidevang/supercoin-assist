@@ -1162,6 +1162,32 @@
     return { state: "not-required" };
   }
 
+  function offerLabels(root, pattern) {
+    const nodes = [...root.querySelectorAll("div,span,p,button,[role=button]")].filter(el =>
+      !el.closest("#gcx-panel") && pattern.test(text(el)) && visible(el));
+    return nodes.filter(el => !nodes.some(other => other !== el && el.contains(other)));
+  }
+
+  function couponDrawerOffers() {
+    const titles = offerLabels(document, /^coupons$/i);
+    if (titles.length !== 1) return [];
+    for (let box = titles[0].parentElement; box && box !== document.body; box = box.parentElement) {
+      if (box.querySelector("h1,#gcx-panel") || text(box).length > 1800) break;
+      const actions = offerLabels(box, /^(apply|applied|remove)$/i);
+      if (!actions.length) continue;
+      const amounts = offerLabels(box, /^₹[\d,]+(?:\.\d+)?\s*off$/i);
+      if (actions.length !== 1 || amounts.length !== 1 ||
+          window.GCXCheckout.productDiscountKind("Coupon " + text(box)) !== "discount") return [];
+      return [{action: actions[0], label: text(actions[0]).toLowerCase(), key: "coupon:" + text(amounts[0]).replace(/\s+/g, "").toLowerCase()}];
+    }
+    return [];
+  }
+
+  function couponEntry() {
+    const entries = offerLabels(document, /^₹[\d,]+(?:\.\d+)?\s*off\s+with coupon$/i);
+    return entries.length === 1 ? entries[0] : null;
+  }
+
   function otherProductOffers() {
     const heading = document.querySelector("h1");
     let scope = heading?.parentElement;
@@ -1182,7 +1208,9 @@
           const kind = window.GCXCheckout.productDiscountKind(summary, metadata);
           if (kind === "excluded") break;
           if (kind === "discount") {
-            matches.push({ action, label, key: summary.replace(/\b(?:apply|applied|remove)\b/gi, "").replace(/\s+/g, " ").trim() });
+            const amount = summary.match(/^coupon offer\s*(₹[\d,]+(?:\.\d+)?\s*off)\s*(?:applied|remove)$/i);
+            const key = amount ? "coupon:" + amount[1].replace(/\s+/g, "").toLowerCase() : summary.replace(/\b(?:apply|applied|remove)\b/gi, "").replace(/\s+/g, " ").trim();
+            matches.push({ action, label, key });
             break;
           }
           row = row.parentElement;
@@ -1195,25 +1223,39 @@
   }
 
   async function applyOtherProductOffer(watch) {
-    const rows = otherProductOffers();
     let pending;
     try { pending = JSON.parse(sessionStorage.getItem("gcx-other-offer-attempt")); } catch (_) {}
     if (pending?.[0] === watch.url) {
-      if (rows.some(row => row.key === pending[1] && row.label !== "apply")) return true;
+      if ([...couponDrawerOffers(), ...otherProductOffers()].some(row => row.key === pending[1] && row.label !== "apply")) return true;
       setStatus("Product discount application is unconfirmed. Review it on Flipkart or turn off other product offers.", "blocked");
       return false;
     }
+    let rows = couponDrawerOffers();
+    if (!rows.length && couponEntry()) {
+      if (!offerLabels(document, /^coupons$/i).length) {
+        couponEntry().click();
+        await sleep(700);
+      }
+      rows = couponDrawerOffers();
+      if (!rows.length) {
+        setStatus("Open the product coupon to review its terms. No combined offers were selected.", "blocked");
+        return false;
+      }
+    }
+    if (!rows.length) rows = otherProductOffers();
     if (!rows.some(row => row.label === "apply")) return true;
     if (rows.length !== 1) {
       setStatus("Multiple product offers are available. Choose one on Flipkart or turn off other product offers.", "blocked");
       return false;
     }
+    if (!cfg.autoApplyOtherProductOffers || !cfg.monitoringEnabled || !watchMatchesCurrentPage(watch) || cfg.productWatch?.url !== watch.url) return false;
     const row = rows[0];
     const attempt = JSON.stringify([watch.url, row.key]);
     sessionStorage.setItem("gcx-other-offer-attempt", attempt);
     row.action.click();
     await sleep(700);
-    if (otherProductOffers().some(item => item.key === row.key && item.label !== "apply")) return true;
+    const confirmed = [...couponDrawerOffers(), ...otherProductOffers()].some(item => item.key === row.key && item.label !== "apply");
+    if (confirmed) { trace("Product discount applied · " + row.key); return true; }
     setStatus("Check whether Flipkart applied the product discount before continuing.", "blocked");
     return false;
   }
