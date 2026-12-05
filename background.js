@@ -31,7 +31,7 @@ function normalizeProductWatchList(watches) {
   if (!Array.isArray(watches)) return [];
   const byUrl = new Map();
   for (const watch of watches) {
-    const productId = /^[A-Z0-9]{16}$/i.test(String(watch?.productId || "")) ? String(watch.productId).toUpperCase() : "";
+    const productId = /^(?:[A-Z0-9]{16}|97[89]\d{10})$/i.test(String(watch?.productId || "")) ? String(watch.productId).toUpperCase() : "";
     const url = normalizeFlipkartProductUrl(watch?.url);
     if (!url || !String(watch?.title || "").trim()) continue;
     byUrl.set(url, {
@@ -186,7 +186,7 @@ chrome.tabs.onRemoved.addListener(tabId => {
 
 function validProductId(value) {
   const id = String(value || "").trim().toUpperCase();
-  return /^[A-Z0-9]{16}$/.test(id) ? id : "";
+  return /^(?:[A-Z0-9]{16}|97[89]\d{10})$/.test(id) ? id : "";
 }
 
 async function probeAvailability(productId) {
@@ -248,10 +248,10 @@ function productIdFromDealUrl(value) {
     if (url.protocol !== "https:" || !/(^|\.)flipkart\.com$/i.test(url.hostname)) return "";
     const queryId = String(url.searchParams.get("pid") || "").trim().toUpperCase();
     const listingId = String(url.searchParams.get("lid") || "").trim().toUpperCase();
-    const listingProductId = listingId.match(/^LST([A-Z0-9]{16})/i)?.[1] || "";
+    const listingProductId = listingId.match(/^LSTBOK(97[89]\d{10})/i)?.[1] || listingId.match(/^LST([A-Z0-9]{16})/i)?.[1] || "";
     const pathId = String(url.pathname.match(/\/p\/([^/]+)/i)?.[1] || "").trim().toUpperCase();
-    const id = [queryId, listingProductId, pathId].find(candidate => /^[A-Z0-9]{16}$/.test(candidate)) || "";
-    return /^[A-Z0-9]{16}$/.test(id) ? id : "";
+    const id = [queryId, listingProductId, pathId].find(candidate => /^(?:[A-Z0-9]{16}|97[89]\d{10})$/.test(candidate)) || "";
+    return /^(?:[A-Z0-9]{16}|97[89]\d{10})$/.test(id) ? id : "";
   } catch (_) {
     return "";
   }

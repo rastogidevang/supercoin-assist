@@ -283,7 +283,7 @@
       // Checkout can transiently fail on Flipkart (for example, HTTP 500).
       // Keep the watch active and back off between retries instead of making
       // the user stop and restart it. Cap the delay to avoid a rapid loop.
-      const delayMs = Math.min(5 * 60 * 1000, (/rate limited|429/i.test(error) ? 30000 : 5000) * (3 ** Math.min(attempts - 1, 5)));
+      const delayMs = Math.min(5 * 60 * 1000, (/unavailable for purchase/i.test(error) ? 300000 : /rate limited|429/i.test(error) ? 30000 : 5000) * (3 ** Math.min(attempts - 1, 5)));
       const retryInMs = Math.max(0, at + delayMs - now);
       return { state: retryInMs > 0 ? "waiting" : "retry", attempts, error, retryInMs };
     } catch (_) {
@@ -398,12 +398,78 @@
     const expected = normalize(expectedTitle).toLowerCase();
     const signature = expected.slice(0, 60);
     if (signature.length < 24) return { state: "missing", matchedText: "" };
-    const page = normalize(pageText).toLowerCase();
+    // Flipkart sometimes repeats the collection name immediately after the brand.
+    // Remove only the exact adjacent repetition from this watched title.
+    let page = normalize(pageText).toLowerCase();
+    const words = expected.split(" ");
+    for (let end = Math.min(7, words.length - 2); end >= 2; end--) {
+      const collection = words.slice(1, end).join(" ");
+      const start = words[0] + " " + collection;
+      page = page.replaceAll(start + " " + collection + " ", start + " ");
+    }
     const first = page.indexOf(signature);
     if (first < 0) return { state: "missing", matchedText: "" };
     return page.indexOf(signature, first + signature.length) < 0
       ? { state: "found", matchedText: signature }
       : { state: "ambiguous", matchedText: "" };
+  }
+
+  function productImageKey(src) {
+    if (!src) return "";
+    try {
+      const url = new URL(src, location.origin);
+      if (!/(?:^|\.)flixcart\.com$/.test(url.hostname)) return "";
+      return url.pathname.match(/\/image\/(?:\d+|original)\/(?:\d+\/)?(.+\/[^/]*original-[a-z0-9]+\.[a-z]+)$/i)?.[1] || "";
+    } catch (_) { return ""; }
+  }
+
+  function rememberProductImage(watch) {
+    sessionStorage.removeItem("gcx-item-image");
+    if (!watch?.productId || location.href.split(/[?#]/)[0] !== watch.url) return;
+    const images = [...document.images].filter(img => {
+      const rect = img.getBoundingClientRect();
+      const link = img.closest("a[href]")?.href;
+      return rect.width >= 220 && rect.height >= 220 && visible(img) &&
+        (!link || !link.includes("/p/") || link.split(/[?#]/)[0] === watch.url);
+    });
+    const key = images.map(img => productImageKey(img.currentSrc || img.src)).find(Boolean);
+    if (key) sessionStorage.setItem("gcx-item-image", JSON.stringify({url:watch.url, pid:watch.productId, key}));
+  }
+
+  function verifyCatalogueItem(watch) {
+    if (!watch?.productId || !watch?.url || !/\/viewcheckout/.test(location.pathname)) return false;
+    const words = text => normalize(text).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter(word => word !== "for").join(" ");
+    const slug = words(new URL(watch.url).pathname.split("/p/")[0]);
+    if (slug.length < 24) return false;
+    const leaves = controls("div,span,p").filter(el => !el.children.length && !el.closest("#gcx-panel"));
+    if (leaves.filter(el => /^qty\s*:/i.test(labelOf(el))).length !== 1) return false;
+    const titles = leaves.filter(el => words(labelOf(el)) === slug);
+    if (titles.length !== 1) return false;
+    // Require independent SKU evidence from the order item's artwork.
+    const models = (watch.title.match(/\b[A-Z0-9]{6,}\b/gi) || []).filter(word => /[a-z]/i.test(word) && /\d/.test(word));
+    let saved;
+    try { saved = JSON.parse(sessionStorage.getItem("gcx-item-image")); } catch (_) {}
+    const imageKey = saved?.url === watch.url && saved?.pid === watch.productId ? saved.key : "";
+    const ids = [watch.productId, ...models].map(word => word.toLowerCase());
+    let row = titles[0].parentElement;
+    while (row && row !== document.body && !row.querySelector("#gcx-panel")) {
+      if (/qty\s*:\s*1\b/i.test(row.innerText)) {
+        const sources = [...row.querySelectorAll("img")].map(img => img.currentSrc || img.src);
+        for (const el of row.querySelectorAll('[style*="background"]')) {
+          const match = el.style.backgroundImage.match(/^url\(["']?(.*?)["']?\)$/);
+          if (match) sources.push(match[1]);
+        }
+        return sources.some(src => {
+          if (!src) return false;
+          if (imageKey && productImageKey(src) === imageKey) return true;
+          const url = new URL(src, location.origin);
+          return /(?:^|\.)flixcart\.com$/.test(url.hostname) &&
+            url.pathname.toLowerCase().split(/[^a-z0-9]+/).some(token => ids.includes(token));
+        });
+      }
+      row = row.parentElement;
+    }
+    return false;
   }
 
   function readVerifiedProduct(raw, expectedProductUrl, expectedTitle) {
@@ -424,12 +490,13 @@
     }
   }
 
-  function productLink(expectedTitle, verifiedFallback = null) {
+  function productLink(expectedTitle, verifiedFallback = null, watch = null) {
     const links = controls('a[href*="/p/"]');
     const uniqueLinks = [...new Map(links.map(link => [link.href.split(/[?#]/)[0], link])).values()];
     if (uniqueLinks.length > 1) return { state: "ambiguous", url: "" };
     if (uniqueLinks.length === 0) {
       const titleMatch = verifyCheckoutProduct(expectedTitle, checkoutPageText());
+      if (titleMatch.state === "missing" && verifyCatalogueItem(watch)) return { state: "found", url: watch.url, source: "checkout-summary" };
       return titleMatch.state === "missing" && /\/payments(?:\/|\?|$)/i.test(location.pathname + location.search) && verifiedFallback?.state === "found"
         ? verifiedFallback
         : { state: titleMatch.state, url: "", matchedText: titleMatch.matchedText, source: "page" };
@@ -437,8 +504,8 @@
     return { state: "found", url: uniqueLinks[0].href.split(/[?#]/)[0], matchedText: "", source: "page" };
   }
 
-  function snapshot(expectedTitle = "", fallbackAddress = null, verifiedProductFallback = null) {
-    const product = productLink(expectedTitle, verifiedProductFallback);
+  function snapshot(expectedTitle = "", fallbackAddress = null, verifiedProductFallback = null, watch = null) {
+    const product = productLink(expectedTitle, verifiedProductFallback, watch);
     const total = findTotal();
     const payment = selectedGiftCard(total);
     const addressOptions = getAddressOptions();
@@ -483,5 +550,5 @@
     return /order (?:placed|confirmed|successfully placed)|thank you for your order/i.test(body) && !findFinalSubmitAction().element;
   }
 
-  window.GCXCheckout = { findAction, findContinueAction, findBuyNowAction, availabilityDecision, sellerAvailabilityState, findGiftCardOption, findSingleCouponAction, verifyCheckoutProduct, readVerifiedProduct, summarizeAmounts, readVerifiedOrderTotal, checkoutFailureStatus, verifyDisplayedDeliveryAddress, readVerifiedAddress, snapshot, isCheckoutPage, findFinalSubmitAction, isOrderConfirmationPage };
+  window.GCXCheckout = { rememberProductImage, findAction, findContinueAction, findBuyNowAction, availabilityDecision, sellerAvailabilityState, findGiftCardOption, findSingleCouponAction, verifyCheckoutProduct, readVerifiedProduct, summarizeAmounts, readVerifiedOrderTotal, checkoutFailureStatus, verifyDisplayedDeliveryAddress, readVerifiedAddress, snapshot, isCheckoutPage, findFinalSubmitAction, isOrderConfirmationPage };
 })();

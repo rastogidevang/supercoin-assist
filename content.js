@@ -90,7 +90,7 @@
       byUrl.set(url, {
         url,
         title: String(watch.title).trim().slice(0, 140),
-        productId: /^[A-Z0-9]{16}$/i.test(String(watch.productId || "")) ? String(watch.productId).toUpperCase() : "",
+        productId: /^(?:[A-Z0-9]{16}|97[89]\d{10})$/i.test(String(watch.productId || "")) ? String(watch.productId).toUpperCase() : "",
         listingId: /^LST[A-Z0-9]+$/i.test(String(watch.listingId || "")) ? String(watch.listingId).toUpperCase() : "",
         origin: watch.origin === "tapworthy" ? "tapworthy" : "manual"
       });
@@ -226,10 +226,27 @@
       const url = new URL(value || location.href, location.origin);
       const fromQuery = String(url.searchParams.get("pid") || "").trim().toUpperCase();
       const listingId = String(url.searchParams.get("lid") || fallbackListingId || "").trim().toUpperCase();
-      const fromListing = listingId.match(/^LST([A-Z0-9]{16})/i)?.[1] || "";
+      const fromListing = listingId.match(/^LSTBOK(97[89]\d{10})/i)?.[1] || listingId.match(/^LST([A-Z0-9]{16})/i)?.[1] || "";
       const fromPath = String(url.pathname.match(/\/p\/([^/]+)/i)?.[1] || "").trim().toUpperCase();
-      const id = [fromQuery, fromListing, fromPath].find(candidate => /^[A-Z0-9]{16}$/.test(candidate)) || "";
-      return /^[A-Z0-9]{16}$/.test(id) ? id : "";
+      let metadataId = "";
+      if (!fromQuery && !fromListing && url.href === location.href) {
+        const candidates = new Set();
+        for (const el of document.querySelectorAll('link[rel="canonical"],meta[property="og:url"],a[href*="pid="]')) {
+          const href = el.href || el.content;
+          if (!href) continue;
+          const target = new URL(href, location.origin);
+          if (target.origin === url.origin && target.pathname === url.pathname && target.searchParams.has("pid")) candidates.add(target.searchParams.get("pid").toUpperCase());
+        }
+        for (const el of document.querySelectorAll('script[type="application/ld+json"]')) {
+          try {
+            const node = JSON.parse(el.textContent);
+            if (node["@type"] === "Product" && /^(?:[A-Z0-9]{16}|97[89]\d{10})$/i.test(node.sku || "")) candidates.add(node.sku.toUpperCase());
+          } catch (_) {}
+        }
+        if (candidates.size === 1) metadataId = [...candidates][0];
+      }
+      const id = [fromQuery, fromListing, metadataId, fromPath].find(candidate => /^(?:[A-Z0-9]{16}|97[89]\d{10})$/.test(candidate)) || "";
+      return /^(?:[A-Z0-9]{16}|97[89]\d{10})$/.test(id) ? id : "";
     } catch (_) {
       return "";
     }
@@ -535,7 +552,7 @@
   function watchMatchesCurrentPage(watch) {
     if (!watch || !/\/p\//i.test(location.pathname)) return false;
     if (watch.url === currentProductUrl()) return true;
-    const pageProductId = productIdFromUrl(location.href, watch.listingId);
+    const pageProductId = productIdFromUrl(location.href);
     return Boolean(watch.productId && pageProductId && watch.productId === pageProductId);
   }
 
@@ -1137,9 +1154,10 @@
   }
 
   async function resolveCheckoutListingId(watch, productId) {
+    const listingPrefix = /^97[89]\d{10}$/.test(productId) ? "LSTBOK" + productId : "LST" + productId;
     const pageListing = listingIdFromUrl(location.href);
-    const known = pageListing?.toUpperCase().startsWith("LST" + productId) ? pageListing : watch.listingId;
-    if (/^LST[A-Z0-9]+$/i.test(String(known || ""))) return String(known);
+    const known = pageListing?.toUpperCase().startsWith(listingPrefix) ? pageListing : watch.listingId;
+    if (new RegExp("^" + listingPrefix + "[A-Z0-9]+$", "i").test(String(known || ""))) return String(known);
     const pageUrl = watch.url === currentProductUrl() ? location.href : watch.url;
     const response = await checkoutFetch(pageUrl, {
       method: "GET",
@@ -1149,10 +1167,8 @@
     });
     if (!response.ok) return "";
     const html = await response.text();
-    const fromJson = html.match(/"listingId"\s*:\s*"(LST[^"]+)"/i);
-    if (fromJson) return fromJson[1];
-    const fromProductId = html.match(new RegExp(`(LST${productId}[A-Z0-9]+)`, "i"));
-    return fromProductId ? fromProductId[1] : "";
+    const matches = [...new Set(html.match(new RegExp("\\b" + listingPrefix + "[A-Z0-9]+\\b", "gi")) || [])];
+    return matches.length === 1 ? matches[0] : "";
   }
 
   async function checkoutFetch(url, options) {
@@ -1197,7 +1213,7 @@
 
   async function openDirectCheckout(watch, productId) {
     const pid = String(productId || "").trim().toUpperCase();
-    if (!/^[A-Z0-9]{16}$/.test(pid)) return { ok: false, error: "Could not verify the Flipkart product ID." };
+    if (!/^(?:[A-Z0-9]{16}|97[89]\d{10})$/.test(pid)) return { ok: false, error: "Could not verify the Flipkart product ID." };
     let listingId;
     try {
       listingId = await resolveCheckoutListingId(watch, pid);
@@ -1231,7 +1247,11 @@
     if (checkout.status === 429 || /"ERROR_CODE"\s*:\s*"?429/.test(checkout.text)) return { ok: false, error: "Flipkart rate limited checkout (429)." };
     if (/not serviceable|cannot be delivered|not deliverable/i.test(parseFlipkartJson(checkout.text)?.ERROR_MESSAGE || "")) return { ok: false, error: "Flipkart could not deliver to the checkout PIN." };
     if (!checkout.ok || hasFlipkartApiError(checkout.text)) {
-      return { ok: false, error: `Flipkart could not open checkout (${checkout.status}).` };
+      const message = String(parseFlipkartJson(checkout.text)?.ERROR_MESSAGE || "");
+      if (/out of stock|unavailable|not available for purchase/i.test(message)) {
+        return { ok: false, error: "Flipkart says this listing is unavailable for purchase at checkout." };
+      }
+      return { ok: false, error: `Flipkart could not open checkout (${checkout.status}). Stock was reported before checkout. Confirm availability using Flipkart’s Buy button.` };
     }
     return { ok: true };
   }
@@ -1400,6 +1420,7 @@
     clearVerifiedProduct();
     setStatus("Availability confirmed. Opening Flipkart checkout…", "ready");
     try {
+      window.GCXCheckout.rememberProductImage(watch);
       const result = await openDirectCheckout(watch, productId);
       if (cfg.monitoringEnabled === false) {
         await store.releaseCheckout(watch.url);
@@ -1520,7 +1541,7 @@
       setStatus("Watch a specific product before assisted checkout can continue.", "blocked");
       return;
     }
-    const snapshot = window.GCXCheckout.snapshot(cfg.productWatch.title, verifiedAddressFallback, verifiedProductFallback);
+    const snapshot = window.GCXCheckout.snapshot(cfg.productWatch.title, verifiedAddressFallback, verifiedProductFallback, cfg.productWatch);
     if (!snapshot.productVerified) {
       dealsEl.querySelector("#gcx-confirm-pay")?.remove();
       setStatus(snapshot.reason || "Checkout page is not fully identifiable. Review it manually.", "blocked");
@@ -1576,7 +1597,7 @@
       trace("Applying gift card");
       giftCard.element.click();
       await sleep(650);
-      const afterGiftCard = window.GCXCheckout.snapshot(cfg.productWatch.title, verifiedAddressFallback, verifiedProductFallback);
+      const afterGiftCard = window.GCXCheckout.snapshot(cfg.productWatch.title, verifiedAddressFallback, verifiedProductFallback, cfg.productWatch);
       if (!afterGiftCard.payment.selectedGiftCard) {
         setStatus(`Clicked Apply Gift Card, but Flipkart has not confirmed it yet (attempt ${attemptCount + 1}/3).`, "watching");
         return;
@@ -1597,7 +1618,7 @@
       }
     }
 
-    const verified = window.GCXCheckout.snapshot(cfg.productWatch.title, verifiedAddressFallback, verifiedProductFallback);
+    const verified = window.GCXCheckout.snapshot(cfg.productWatch.title, verifiedAddressFallback, verifiedProductFallback, cfg.productWatch);
     const buttonState = window.GCXCheckout.findFinalSubmitAction().state;
     const evidence = `Gift card ${verified.payment.selectedGiftCard ? "selected" : "unconfirmed"} · full coverage ${verified.payment.giftCardCoversTotal ? "confirmed" : "unconfirmed"} · final button ${buttonState}`;
     if (sessionStorage.getItem("gcx-payment-evidence") !== evidence) {
@@ -1698,7 +1719,7 @@
       return;
     }
     busy = true;
-    const current = window.GCXCheckout.snapshot(cfg.productWatch?.title || "", verifiedAddressFallback, verifiedProductFallback);
+    const current = window.GCXCheckout.snapshot(cfg.productWatch?.title || "", verifiedAddressFallback, verifiedProductFallback, cfg.productWatch);
     if (current.orderTotal > 0) observedOrderTotal = current.orderTotal;
     const currentTotal = observedOrderTotal;
     const cap = Number(cfg.maxOrderValue);
@@ -1748,9 +1769,22 @@
     busy = false;
   }
 
+  let displayedProduct = "";
+  function syncProductPage() {
+    if (!/\/p\//i.test(location.pathname)) return;
+    const key = location.href + "|" + text(document.querySelector("h1"));
+    if (key === displayedProduct) return;
+    displayedProduct = key;
+    cfg.productWatch = cfg.productWatches.find(watchMatchesCurrentPage) || null;
+    if (cfg.productWatch) sessionStorage.setItem(ACTIVE_WATCH_KEY, cfg.productWatch.url);
+    else sessionStorage.removeItem(ACTIVE_WATCH_KEY);
+    refreshPanelProduct();
+  }
+
   function startMonitoring() {
     if (intervalId) clearInterval(intervalId);
     intervalId = setInterval(async () => {
+      syncProductPage();
       updateCheckAge();
       if (stopped || busy) return;
       if (cfg.monitoringEnabled === false) return;

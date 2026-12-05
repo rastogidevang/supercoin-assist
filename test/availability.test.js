@@ -224,3 +224,17 @@ test("rate-limited checkout waits 30 seconds and repeated failures resume after 
   assert.equal(status(50, 299999).state, "waiting");
   assert.equal(status(50, 300000).state, "retry");
 });
+
+test("a duplicated collection name still identifies the same Classique watch", () => {
+  const title = "Titan Classique Slim Wear 2 Hands + Date@3H ice blue Dial Silver ...more";
+  const summary = "Titan Classique Slim Wear Classique Slim Wear 2 Hands + Date@3H ice blue Dial Silver Strap Analog Watch";
+  assert.equal(window.GCXCheckout.verifyCheckoutProduct(title, summary).state, "found");
+  assert.equal(window.GCXCheckout.verifyCheckoutProduct(title, summary + " " + summary).state, "ambiguous");
+  assert.equal(window.GCXCheckout.verifyCheckoutProduct(title, summary.replace("ice blue", "black")).state, "missing");
+});
+
+test("confirmed unavailable listings back off for five minutes", () => {
+  const url = "https://www.flipkart.com/watch/p/example";
+  const record = JSON.stringify({ productUrl: url, error: "This listing is unavailable for purchase", attempts: 1, at: 10000 });
+  assert.equal(window.GCXCheckout.checkoutFailureStatus(record, url, 11000).retryInMs, 299000);
+});
