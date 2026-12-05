@@ -238,3 +238,13 @@ test("confirmed unavailable listings back off for five minutes", () => {
   const record = JSON.stringify({ productUrl: url, error: "This listing is unavailable for purchase", attempts: 1, at: 10000 });
   assert.equal(window.GCXCheckout.checkoutFailureStatus(record, url, 11000).retryInMs, 299000);
 });
+
+test("ordinary product discounts exclude SuperCoins and payment-dependent offers", () => {
+  const kind = window.GCXCheckout.productDiscountKind;
+  assert.equal(kind("Seller offer · ₹50 off · Apply"), "discount");
+  assert.equal(kind("Coupon · 10% off · Apply"), "discount");
+  assert.equal(kind("Coupon · ₹50 off using 50 SuperCoins · Apply"), "excluded");
+  assert.equal(kind("Coupon · ₹50 off · Apply", "supercoin-icon"), "excluded");
+  assert.equal(kind("Bank offer · 10% off · Apply"), "excluded");
+  assert.equal(kind("₹50 off · Apply"), "unknown");
+});

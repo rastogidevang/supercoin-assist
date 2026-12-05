@@ -382,6 +382,12 @@
     return { selected: false, label: "" };
   }
 
+  function productDiscountKind(summary, imageLabels = "") {
+    if (/super[\s_-]*coins?|\b(?:using|redeem|emi|bank|card|exchange|cashback|membership|subscription)\b/i.test(summary + " " + imageLabels)) return "excluded";
+    return /\b(?:coupon|special price|seller offer|product offer|extra discount)\b/i.test(summary) &&
+      /(?:₹\s*[\d,]+|\d+\s*%)/.test(summary) ? "discount" : "unknown";
+  }
+
   function findSingleCouponAction() {
     const candidates = controls('button, [role="button"]').filter(el => /^apply$/i.test(labelOf(el)) && !el.disabled && el.getAttribute("aria-disabled") !== "true");
     return unique(candidates);
@@ -550,5 +556,5 @@
     return /order (?:placed|confirmed|successfully placed)|thank you for your order/i.test(body) && !findFinalSubmitAction().element;
   }
 
-  window.GCXCheckout = { rememberProductImage, findAction, findContinueAction, findBuyNowAction, availabilityDecision, sellerAvailabilityState, findGiftCardOption, findSingleCouponAction, verifyCheckoutProduct, readVerifiedProduct, summarizeAmounts, readVerifiedOrderTotal, checkoutFailureStatus, verifyDisplayedDeliveryAddress, readVerifiedAddress, snapshot, isCheckoutPage, findFinalSubmitAction, isOrderConfirmationPage };
+  window.GCXCheckout = { productDiscountKind, rememberProductImage, findAction, findContinueAction, findBuyNowAction, availabilityDecision, sellerAvailabilityState, findGiftCardOption, findSingleCouponAction, verifyCheckoutProduct, readVerifiedProduct, summarizeAmounts, readVerifiedOrderTotal, checkoutFailureStatus, verifyDisplayedDeliveryAddress, readVerifiedAddress, snapshot, isCheckoutPage, findFinalSubmitAction, isOrderConfirmationPage };
 })();

@@ -15,7 +15,8 @@
     wishlistWatch: false,
     productWatches: [],
     autoSubmit: false,
-    autoApplyProductOffer: true,
+    autoApplyProductOffer: true, // Existing preference for the SuperCoin benefit.
+    autoApplyOtherProductOffers: false,
     autoApplyCoupon: true,
     refreshSec: 1,
     maxOrderValue: 5000
@@ -99,7 +100,7 @@
   }
 
   const settingControls = {
-    autoSubmit: "gcx-auto", autoApplyProductOffer: "gcx-product-offer",
+    autoSubmit: "gcx-auto", autoApplyProductOffer: "gcx-product-offer", autoApplyOtherProductOffers: "gcx-other-product-offers",
     autoApplyCoupon: "gcx-coupon", wishlistWatch: "gcx-wishlist",
     maxOrderValue: "gcx-cap", attentionSound: "gcx-sound"
   };
@@ -688,7 +689,8 @@
       <div id="gcx-deals" class="gcx-deals"></div>
       <details class="gcx-settings"><summary>Last checkout attempt per product</summary><div id="gcx-attempts"></div></details>
       <details class="gcx-settings"><summary>Checkout settings</summary>
-        <label class="gcx-toggle"><span><b>Auto-apply product-page offers</b><small>Includes the SuperCoin Benefit; turn off to leave offers unchanged</small></span><input type="checkbox" id="gcx-product-offer"><i></i></label>
+        <label class="gcx-toggle"><span><b>Auto-apply SuperCoin benefit</b><small>Apply the product’s SuperCoin benefit before checkout</small></span><input type="checkbox" id="gcx-product-offer"><i></i></label>
+        <label class="gcx-toggle"><span><b>Auto-apply other product offers</b><small>Apply a single clearly labeled product discount or coupon</small></span><input type="checkbox" id="gcx-other-product-offers"><i></i></label>
         <label class="gcx-toggle"><span><b>Auto-apply checkout coupon</b><small>Only when one Apply action is unambiguous</small></span><input type="checkbox" id="gcx-coupon"><i></i></label>
         <label class="gcx-toggle"><span><b>Sound when checkout needs attention</b></span><input type="checkbox" id="gcx-sound"><i></i></label>
         <label class="gcx-toggle"><span><b>Watch wishlist too</b><small>Show available SuperCoin offers</small></span><input type="checkbox" id="gcx-wishlist"><i></i></label>
@@ -706,6 +708,9 @@
     sound.onchange = () => store.set({attentionSound: sound.checked});
     const auto = panel.querySelector("#gcx-auto");
     const productOffer = panel.querySelector("#gcx-product-offer");
+    const otherOffers = panel.querySelector("#gcx-other-product-offers");
+    otherOffers.checked = cfg.autoApplyOtherProductOffers === true;
+    otherOffers.onchange = () => store.set({ autoApplyOtherProductOffers: otherOffers.checked });
     const coupon = panel.querySelector("#gcx-coupon");
     const cap = panel.querySelector("#gcx-cap");
     const wishlist = panel.querySelector("#gcx-wishlist");
@@ -778,7 +783,7 @@
       await store.set({ autoApplyProductOffer: cfg.autoApplyProductOffer });
       setStatus(cfg.autoApplyProductOffer
         ? "Product SuperCoin benefit auto-apply is on."
-        : "Product-page offers will be left unchanged.", "neutral");
+        : "SuperCoin benefit auto-apply is off.", "neutral");
     });
     coupon.addEventListener("change", async () => {
       cfg.autoApplyCoupon = coupon.checked;
@@ -1032,6 +1037,7 @@
     sessionStorage.removeItem(GIFT_CARD_ATTEMPT_COUNT_KEY);
     sessionStorage.removeItem("gcx-coupon-attempt-product");
     sessionStorage.removeItem("gcx-supercoin-apply-attempt-product");
+    sessionStorage.removeItem("gcx-other-offer-attempt");
     const result = await store.mutateWatch("add", watch);
     if (!result?.ok) {
       cfg.productWatch = null;
@@ -1145,6 +1151,7 @@
       const summary = text(node);
       if (summary.length > 800) break;
       if (!/super\s*coins?\s*benefit/i.test(summary) || !hasSuperCoinOffer(summary)) continue;
+      if (window.GCXCheckout.productDiscountKind(summary.replace(/super\s*coins?\s*benefit/gi, ""), "") === "discount") return { state: "ambiguous" };
       const apply = exactActions(node, "Apply");
       if (apply.length === 1) return { state: "needs-apply", element: apply[0] };
       if (apply.length > 1) return { state: "ambiguous" };
@@ -1153,6 +1160,62 @@
       if (remove.length > 1) return { state: "ambiguous" };
     }
     return { state: "not-required" };
+  }
+
+  function otherProductOffers() {
+    const heading = document.querySelector("h1");
+    let scope = heading?.parentElement;
+    while (scope && scope !== document.body) {
+      if (scope.querySelector("#gcx-panel") || text(scope).length > 50000) break;
+      const matches = [];
+      const selector = "button, [role=button], a, div, span";
+      for (const action of scope.querySelectorAll(selector)) {
+        const label = text(action).toLowerCase();
+        if (!["apply", "applied", "remove"].includes(label) || !visible(action) ||
+            action.matches(":disabled,[aria-disabled=true]") ||
+            [...action.children].some(child => text(child).toLowerCase() === label)) continue;
+        let row = action.parentElement;
+        while (row && scope.contains(row)) {
+          const summary = text(row);
+          if (summary.length > 300 || row.querySelector('a[href*="/p/"]')) break;
+          const metadata = [...row.querySelectorAll("img")].map(img => img.alt + " " + img.src).join(" ");
+          const kind = window.GCXCheckout.productDiscountKind(summary, metadata);
+          if (kind === "excluded") break;
+          if (kind === "discount") {
+            matches.push({ action, label, key: summary.replace(/\b(?:apply|applied|remove)\b/gi, "").replace(/\s+/g, " ").trim() });
+            break;
+          }
+          row = row.parentElement;
+        }
+      }
+      if (matches.length) return matches;
+      scope = scope.parentElement;
+    }
+    return [];
+  }
+
+  async function applyOtherProductOffer(watch) {
+    const rows = otherProductOffers();
+    let pending;
+    try { pending = JSON.parse(sessionStorage.getItem("gcx-other-offer-attempt")); } catch (_) {}
+    if (pending?.[0] === watch.url) {
+      if (rows.some(row => row.key === pending[1] && row.label !== "apply")) return true;
+      setStatus("Product discount application is unconfirmed. Review it on Flipkart or turn off other product offers.", "blocked");
+      return false;
+    }
+    if (!rows.some(row => row.label === "apply")) return true;
+    if (rows.length !== 1) {
+      setStatus("Multiple product offers are available. Choose one on Flipkart or turn off other product offers.", "blocked");
+      return false;
+    }
+    const row = rows[0];
+    const attempt = JSON.stringify([watch.url, row.key]);
+    sessionStorage.setItem("gcx-other-offer-attempt", attempt);
+    row.action.click();
+    await sleep(700);
+    if (otherProductOffers().some(item => item.key === row.key && item.label !== "apply")) return true;
+    setStatus("Check whether Flipkart applied the product discount before continuing.", "blocked");
+    return false;
   }
 
   function flipkartUserAgent() {
@@ -1386,7 +1449,7 @@
     }
     const offer = cfg.autoApplyProductOffer ? productOfferSection(watch.title) : null;
     if (cfg.autoApplyProductOffer && !offer) {
-      setStatus("Could not match a SuperCoin offer on this product page. Turn off product-page offer auto-apply to continue without selecting it.", "blocked");
+      setStatus("Could not match a SuperCoin offer on this product page. Turn off SuperCoin benefit auto-apply to continue without selecting it.", "blocked");
       return;
     }
     if (cfg.autoApplyProductOffer) {
@@ -1413,6 +1476,8 @@
         }
       }
     }
+    if (cfg.autoApplyOtherProductOffers && !(await applyOtherProductOffer(watch))) return;
+    if (!watchMatchesCurrentPage(watch) || cfg.productWatch?.url !== watch.url || !cfg.monitoringEnabled) return;
     const previous = sessionStorage.getItem("gcx-product-ready");
     if (previous !== watch.url) {
       sessionStorage.setItem("gcx-product-ready", watch.url);
