@@ -135,3 +135,9 @@
 @media (max-width: 480px) {
   #gcx-panel:not(.gcx-minimized) { right: 10px !important; bottom: 10px !important; width: calc(100vw - 20px) !important; max-height: 74vh !important; }
 }
+
+#gcx-panel .gcx-rule { margin: 0 0 10px; padding: 12px; background: #edf4ed; border: 1px solid #cfddce; border-radius: 12px; }
+#gcx-panel .gcx-rule > small { display: block; color: #43624d; font-size: 10px; font-weight: 700; letter-spacing: .09em; }
+#gcx-panel .gcx-rule > strong { display: block; margin: 4px 0; font-size: 16px; line-height: 1.25; }
+#gcx-panel .gcx-rule p { margin: 4px 0 8px; color: #4c6051; font-size: 12px; }
+#gcx-panel .gcx-rule summary { cursor: pointer; color: #075239; font-weight: 650; }

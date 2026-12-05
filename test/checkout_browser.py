@@ -33,16 +33,20 @@ with tempfile.TemporaryDirectory() as profile, sync_playwright() as pw:
     other.goto(origin+'/home')
     other.wait_for_selector('#gcx-panel')
     other.locator('summary').filter(has_text='Checkout settings').click()
-    for control in ['gcx-auto','gcx-coupon','gcx-product-offer','gcx-sound']:
+    for control in ['gcx-coupon','gcx-product-offer','gcx-sound']:
         other.locator('label').filter(has=other.locator('#'+control)).click()
         page.wait_for_function('(id)=>!document.getElementById(id).checked', arg=control)
+    other.locator('#gcx-rule-editor summary').click()
+    other.locator('label').filter(has=other.locator('#gcx-auto')).click()
     other.locator('#gcx-cap').fill('500')
-    other.locator('#gcx-cap').press('Tab')
+    other.locator('#gcx-save-rule').click()
     page.wait_for_function('document.querySelector("#gcx-cap").value==="500"')
     page.wait_for_selector('#gcx-confirm-pay')
     assert page.locator('body').get_attribute('data-clicks') is None
     page.locator('#final').evaluate('(el)=>el.disabled=true')
+    other.locator("#gcx-rule-editor summary").click()
     other.locator("label").filter(has=other.locator("#gcx-auto")).click()
+    other.locator("#gcx-save-rule").click()
     page.wait_for_function('document.querySelector("#gcx-attempts").textContent.includes("final button missing")')
     assert page.locator('body').get_attribute('data-clicks') is None
     page.locator('#final').evaluate('(el)=>el.disabled=false')

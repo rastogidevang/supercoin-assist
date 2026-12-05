@@ -138,6 +138,10 @@
       const el = panel?.querySelector("#" + id);
       if (el) el[key === "maxOrderValue" ? "value" : "checked"] = cfg[key];
     }
+    if (changes.autoSubmit || changes.maxOrderValue) {
+      if (panel) panel.querySelector("#gcx-rule-editor").open = false;
+      refreshSharedRule();
+    }
     for (const [key, change] of Object.entries(changes)) {
       if (key.startsWith(attemptPrefix) && change.newValue) {
         attempts.set(key, change.newValue);
@@ -623,6 +627,15 @@
     window.addEventListener("resize", () => applyPanelPosition(cfg.panelPosition, !panel?.classList.contains("gcx-minimized")));
   }
 
+  function refreshSharedRule() {
+    if (!panel) return;
+    panel.querySelector("#gcx-rule-mode").textContent = cfg.autoSubmit
+      ? "Place qualifying orders automatically"
+      : "Prepare checkout for your review";
+    panel.querySelector("#gcx-rule-limit").textContent =
+      "Gift card only · Up to ₹" + Number(cfg.maxOrderValue).toLocaleString("en-IN") + " per order";
+  }
+
   function renderPanel() {
     panel = document.createElement("aside");
     panel.id = "gcx-panel";
@@ -634,8 +647,20 @@
         <button type="button" class="gcx-close" aria-label="Collapse to floating icon" title="Collapse to floating icon">−</button>
       </div>
       <div class="gcx-status" id="gcx-status" data-kind="neutral" role="status" aria-live="polite"><span class="gcx-pulse"></span><span class="gcx-status-text">Ready when you are</span></div>
+      <section class="gcx-rule" aria-label="Shared watchlist rule">
+        <small>SHARED WATCHLIST RULE</small>
+        <strong id="gcx-rule-mode"></strong>
+        <div id="gcx-rule-limit"></div>
+        <p>Applies to all current and future watched products.</p>
+        <details id="gcx-rule-editor"><summary>Edit shared rule</summary>
+      <label class="gcx-toggle gcx-auto-toggle"><span><b>Place orders automatically</b><small>Off means you confirm each order on the payment page</small></span><input type="checkbox" id="gcx-auto"><i></i></label>
+        <label class="gcx-number"><span>Maximum per order</span><span>₹ <input id="gcx-cap" type="number" min="1" step="1" inputmode="numeric"></span></label>
+          <button type="button" class="gcx-primary" id="gcx-save-rule">Save for all watched products</button>
+          <button type="button" class="gcx-text-button" id="gcx-cancel-rule">Cancel</button>
+        </details>
+      </section>
+      <section class="gcx-current"><small id="gcx-product-label">CURRENT PRODUCT</small><div id="gcx-product">No product selected</div><button type="button" class="gcx-primary" id="gcx-watch-product">Add this product</button></section>
       <label class="gcx-toggle gcx-monitor-toggle"><span><b>Monitoring</b><small id="gcx-monitor-hint">Pause all watch checks</small></span><input type="checkbox" id="gcx-monitoring"><i></i></label>
-      <section class="gcx-current"><small id="gcx-product-label">CURRENT PRODUCT</small><div id="gcx-product">No product selected</div><button type="button" class="gcx-primary" id="gcx-watch-product">Watch this product</button></section>
       <section class="gcx-watched-list" aria-label="All watched products"><div class="gcx-section-heading"><strong>Watched products</strong><span id="gcx-watch-count">0</span></div><div id="gcx-watch-items" class="gcx-watch-items"></div></section>
       <button type="button" class="gcx-secondary gcx-catalogue-open" id="gcx-catalogue-open">Browse Tapworthy deals</button>
       <section class="gcx-catalogue" id="gcx-catalogue" hidden aria-label="Tapworthy deal catalogue">
@@ -644,9 +669,8 @@
         <input class="gcx-catalogue-search" id="gcx-catalogue-search" type="search" placeholder="Search deals" autocomplete="off" aria-label="Search Tapworthy deals">
         <div class="gcx-catalogue-actions"><button type="button" class="gcx-text-button" id="gcx-catalogue-all">Select visible</button><button type="button" class="gcx-text-button" id="gcx-catalogue-clear">Clear</button><span id="gcx-catalogue-count"></span></div>
         <div class="gcx-catalogue-list" id="gcx-catalogue-list" role="group" aria-label="Available deals"></div>
-        <button type="button" class="gcx-primary" id="gcx-catalogue-start" disabled>Watch selected products</button>
+        <button type="button" class="gcx-primary" id="gcx-catalogue-start" disabled>Add selected products</button>
       </section>
-      <label class="gcx-toggle gcx-auto-toggle"><span><b>Auto checkout</b><small>Submit when every order check passes</small></span><input type="checkbox" id="gcx-auto"><i></i></label>
       <section class="gcx-live" aria-label="Live availability checks">
         <div class="gcx-section-heading"><strong>Live checks</strong><span class="gcx-live-dot" aria-hidden="true"></span></div>
         <div class="gcx-cycle-meta" id="gcx-cycle-meta">Waiting for first check</div>
@@ -667,7 +691,6 @@
         <label class="gcx-toggle"><span><b>Auto-apply product-page offers</b><small>Includes the SuperCoin Benefit; turn off to leave offers unchanged</small></span><input type="checkbox" id="gcx-product-offer"><i></i></label>
         <label class="gcx-toggle"><span><b>Auto-apply checkout coupon</b><small>Only when one Apply action is unambiguous</small></span><input type="checkbox" id="gcx-coupon"><i></i></label>
         <label class="gcx-toggle"><span><b>Sound when checkout needs attention</b></span><input type="checkbox" id="gcx-sound"><i></i></label>
-        <label class="gcx-number"><span>Maximum order total</span><span>₹ <input id="gcx-cap" type="number" min="1" step="1" inputmode="numeric"></span></label>
         <label class="gcx-toggle"><span><b>Watch wishlist too</b><small>Show available SuperCoin offers</small></span><input type="checkbox" id="gcx-wishlist"><i></i></label>
       </details>
       <div class="gcx-foot">Gift Card only · Tapworthy gets product IDs; Flipkart checks delivery PINs</div>`;
@@ -727,11 +750,29 @@
         : "Monitoring paused. Your watched products and settings are saved.", cfg.monitoringEnabled ? "watching" : "neutral");
     });
     bindCataloguePicker();
-    auto.addEventListener("change", async () => {
-      cfg.autoSubmit = auto.checked;
-      await store.set({ autoSubmit: cfg.autoSubmit });
-      setStatus(cfg.autoSubmit ? "Auto checkout is on. Orders submit only after every check passes." : "Manual confirmation mode is on.", cfg.autoSubmit ? "ready" : "neutral");
+    refreshSharedRule();
+    const editor = panel.querySelector("#gcx-rule-editor");
+    editor.addEventListener("toggle", () => {
+      auto.checked = !!cfg.autoSubmit;
+      cap.value = cfg.maxOrderValue;
+      cap.setCustomValidity("");
     });
+    panel.querySelector("#gcx-cancel-rule").onclick = () => { editor.open = false; };
+    panel.querySelector("#gcx-save-rule").onclick = async () => {
+      const limit = Number(cap.value);
+      cap.setCustomValidity(Number.isSafeInteger(limit) && limit > 0 ? "" : "Enter a positive whole-rupee limit.");
+      if (!cap.reportValidity()) return;
+      const rule = { autoSubmit: auto.checked, maxOrderValue: limit };
+      try {
+        await chrome.storage.local.set(rule);
+        Object.assign(cfg, rule);
+        refreshSharedRule();
+        editor.open = false;
+        setStatus("Shared rule saved for all watched products.", "neutral");
+      } catch (_) {
+        setStatus("Could not save the shared rule. Try again.", "blocked");
+      }
+    };
     productOffer.addEventListener("change", async () => {
       cfg.autoApplyProductOffer = productOffer.checked;
       await store.set({ autoApplyProductOffer: cfg.autoApplyProductOffer });
@@ -747,17 +788,6 @@
       cfg.wishlistWatch = wishlist.checked;
       await store.set({ wishlistWatch: cfg.wishlistWatch });
       startMonitoring();
-    });
-    cap.addEventListener("change", async () => {
-      const value = Number(cap.value);
-      if (!Number.isFinite(value) || value <= 0) {
-        cap.value = cfg.maxOrderValue;
-        setStatus("Enter a maximum order total greater than ₹0.", "blocked");
-        return;
-      }
-      cfg.maxOrderValue = Math.floor(value);
-      cap.value = cfg.maxOrderValue;
-      await store.set({ maxOrderValue: cfg.maxOrderValue });
     });
     refreshPanelProduct();
     renderMonitorHistory();
@@ -863,7 +893,7 @@
     const selectedCount = selectedCatalogueIds.size;
     count.textContent = `${selectedCount} selected`;
     start.disabled = selectedCount === 0 || catalogueLoading;
-    start.textContent = selectedCount ? `Watch selected products · ${selectedCount}` : "Watch selected products";
+    start.textContent = selectedCount ? `Add selected products · ${selectedCount}` : "Add selected products";
   }
 
   async function addSelectedCatalogueWatches() {
@@ -897,7 +927,7 @@
     const button = panel?.querySelector("#gcx-watch-product");
     if (button) {
       if (/\/p\//i.test(location.pathname)) {
-        button.textContent = cfg.productWatches.some(item => watchMatchesCurrentPage(item)) ? "Stop watching this product" : "Watch this product";
+        button.textContent = cfg.productWatches.some(item => watchMatchesCurrentPage(item)) ? "Stop watching this product" : "Add this product";
       } else if (watching) button.textContent = "Stop watching selected product";
       else button.textContent = "Open a product page to watch";
       button.disabled = !/\/p\//i.test(location.pathname) && !watching;
@@ -913,8 +943,9 @@
     const watches = normalizeProductWatches(cfg.productWatches);
     cfg.productWatches = watches;
     count.textContent = String(watches.length);
-    section.hidden = watches.length === 0;
+    section.hidden = false;
     list.replaceChildren();
+    if (!watches.length) list.appendChild(make("small", "gcx-watch-active", "No products added yet."));
     for (const watch of watches) {
       const row = make("div", "gcx-watch-item");
       const title = make("span", "gcx-watch-title", watch.title);
